@@ -13,6 +13,7 @@ import { TelegramApi } from './lib/telegram.js';
 import { DbClient } from './lib/db.js';
 import { handleMessage } from './handlers/message.js';
 import { handleCallbackQuery } from './handlers/callback_query.js';
+import { handleInlineQuery } from './handlers/inline_query.js';
 import { handleMiniAppApi } from './handlers/miniapp_api.js';
 
 export default {
@@ -35,7 +36,7 @@ export default {
         body: JSON.stringify({
           url: `${appBaseUrl}/webhook`,
           secret_token: env.WEBHOOK_SECRET || undefined,
-          allowed_updates: ['message', 'callback_query'],
+          allowed_updates: ['message', 'callback_query', 'inline_query'],
           drop_pending_updates: true,
         }),
       });
@@ -45,6 +46,10 @@ export default {
         { command: 'start', description: 'شروع و منوی اصلی ربات' },
         { command: 'new', description: 'شروع گفتگوی جدید' },
         { command: 'end', description: 'پایان مکالمه فعلی' },
+        { command: 'model', description: 'تغییر سریع مدل فعال' },
+        { command: 'retry', description: 'تولید مجدد آخرین پاسخ' },
+        { command: 'undo', description: 'حذف آخرین پیام و پاسخ' },
+        { command: 'export', description: 'خروجی گرفتن از مکالمه فعلی' },
         { command: 'img', description: 'ساخت تصویر با هوش مصنوعی' },
         { command: 'web', description: 'جستجوی زنده وب و پاسخ هوشمند' },
         { command: 'team', description: 'اجرای تیم چندایجنتی روی پروژه' },
@@ -96,6 +101,8 @@ export default {
               await handleMessage(update.message, deps);
             } else if (update.callback_query) {
               await handleCallbackQuery(update.callback_query, deps);
+            } else if (update.inline_query) {
+              await handleInlineQuery(update.inline_query, env, db, tg);
             }
           } catch (err) {
             console.error('[9Router CF] Update processing error:', err);

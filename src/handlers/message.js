@@ -32,6 +32,7 @@ import {
   sessionsKeyboard,
   adminPanelKeyboard,
   personasKeyboard,
+  quickModelPickerKeyboard,
 } from '../lib/keyboards.js';
 
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
@@ -700,6 +701,108 @@ export async function handleMessage(message, { tg, db, encSecret, appBaseUrl, en
       text: `🎭 <b>انتخاب شخصیت دستیار (Persona)</b>\n\nشخصیت فعلی: <b>${escHtml(current?.name || current?.label || activePersonaId)}</b>\n\nیکی از شخصیت‌های زیر را انتخاب کن:`,
       parse_mode: 'HTML',
       reply_markup: personasKeyboard(PERSONAS, activePersonaId),
+    });
+    return;
+  }
+
+  if (text === '/undo') {
+    const res = await db.popLastTurn(user.id);
+    await tg.sendMessage({
+      chat_id: chat.id,
+      text: res.removedCount > 0 ? '↩️ آخرین نوبت گفتگو حذف شد.' : 'پیامی برای حذف وجود ندارد.',
+      reply_to_message_id: isGroup ? targetReplyToId : undefined,
+      allow_sending_without_reply: true,
+    });
+    return;
+  }
+
+  if (text === '/retry') {
+    const res = await db.popLastTurn(user.id);
+    if (!res.lastUserText || !res.lastUserText.trim()) {
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: '⚠️ پیامی برای تلاش مجدد وجود ندارد.',
+        reply_to_message_id: isGroup ? targetReplyToId : undefined,
+        allow_sending_without_reply: true,
+      });
+      return;
+    }
+    await runStreamingChatTurn({
+      tg,
+      db,
+      encSecret,
+      chat,
+      from,
+      user,
+      promptWithImages: res.lastUserText,
+      historyPromptText: res.lastUserText,
+      thinkPromptNotice: '\n<i>(تلاش مجدد 🔄)</i>',
+      isGroup,
+      targetReplyToId,
+    });
+    return;
+  }
+
+  if (text === '/model') {
+    let prov = null;
+    if (user.activeKeyId) {
+      const activeKey = await db.getKeyById(user.activeKeyId, user.id);
+      if (activeKey?.providerSlug) {
+        prov = await db.getProviderBySlug(user.id, activeKey.providerSlug);
+      }
+    }
+    if (!prov) {
+      const combo = await db.getActiveCombo(user);
+      if (combo?.providerSlugs?.length) {
+        prov = await db.getProviderBySlug(user.id, combo.providerSlugs[0]);
+      }
+    }
+    if (!prov) {
+      const providers = await db.getUserProviders(user.id);
+      prov = providers[0] || null;
+    }
+    if (!prov) {
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: '⚠️ هیچ ارائه‌دهنده‌ای برای انتخاب مدل یافت نشد.',
+        reply_markup: backKeyboard('a:menu'),
+      });
+      return;
+    }
+    const activeModel = prov.defaultModel || '';
+    await tg.sendMessage({
+      chat_id: chat.id,
+      text: `🎯 <b>انتخاب سریع مدل</b>\n🌐 ارائه‌دهنده: <b>${escHtml(prov.name)}</b>\n✅ مدل فعال: <code>${escHtml(activeModel || 'تعیین‌نشده')}</code>\n\nمدل موردنظر را انتخاب کن:`,
+      parse_mode: 'HTML',
+      reply_markup: quickModelPickerKeyboard(prov, activeModel),
+    });
+    return;
+  }
+
+  if (text === '/export') {
+    const { title, messages } = await db.getCurrentSessionExport(user.id);
+    if (!messages?.length) {
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: '⚠️ هیچ پیامی در گفتگوی فعلی برای خروجی گرفتن وجود ندارد.',
+        reply_to_message_id: isGroup ? targetReplyToId : undefined,
+        allow_sending_without_reply: true,
+      });
+      return;
+    }
+    const lines = [`# ${title}`, ''];
+    for (const m of messages) {
+      const speaker = m.role === 'user' ? '👤 کاربر' : `🤖 دستیار${m.model ? ` (${m.model})` : ''}`;
+      lines.push(`## ${speaker}`, '', m.content || '', '');
+    }
+    const md = `${lines.join('\n').trim()}\n`;
+    await tg.sendDocument({
+      chat_id: chat.id,
+      document: new Blob([md], { type: 'text/markdown; charset=utf-8' }),
+      filename: 'chat-export.md',
+      caption: '📄 خروجی گفتگو',
+      reply_to_message_id: isGroup ? targetReplyToId : undefined,
+      allow_sending_without_reply: true,
     });
     return;
   }

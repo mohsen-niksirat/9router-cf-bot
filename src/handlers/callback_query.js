@@ -30,6 +30,7 @@ import {
   sessionDetailKeyboard,
   adminPanelKeyboard,
   personasKeyboard,
+  quickModelPickerKeyboard,
 } from '../lib/keyboards.js';
 
 export async function handleCallbackQuery(query, { tg, db, encSecret, appBaseUrl }) {
@@ -136,6 +137,81 @@ async function processCallback(query, { tg, db, encSecret, appBaseUrl }) {
       isGroup,
       targetReplyToId: isGroup ? messageId : undefined,
     });
+    return;
+  }
+
+  if (data === 'chat:summarize') {
+    const isGroup = message.chat.type === 'group' || message.chat.type === 'supergroup';
+    const history = await db.getHistory(user.id);
+    const lastAsstMsg = [...history].reverse().find((h) => h.role === 'assistant' && h.content);
+    if (!lastAsstMsg) {
+      await tg.answerCallbackQuery({ callback_query_id: query.id, text: '⚠️ پاسخی برای خلاصه‌سازی یافت نشد.', show_alert: true }).catch(() => {});
+      return;
+    }
+    await tg.answerCallbackQuery({ callback_query_id: query.id, text: '📝 در حال خلاصه‌سازی پاسخ...' }).catch(() => {});
+    await runStreamingChatTurn({
+      tg,
+      db,
+      encSecret,
+      chat: message.chat,
+      from,
+      user,
+      promptWithImages: `لطفاً متن زیر را به صورت خلاصه، دقیق و در قالب بولت‌پوینت‌های فارسی خلاصه کن:\n\n${lastAsstMsg.content}`,
+      historyPromptText: 'خلاصه پاسخ قبلی',
+      thinkPromptNotice: '\n<i>(خلاصه‌سازی پاسخ 📝)</i>',
+      isGroup,
+      targetReplyToId: isGroup ? messageId : undefined,
+    });
+    return;
+  }
+
+  if (data === 'chat:translate') {
+    const isGroup = message.chat.type === 'group' || message.chat.type === 'supergroup';
+    const history = await db.getHistory(user.id);
+    const lastAsstMsg = [...history].reverse().find((h) => h.role === 'assistant' && h.content);
+    if (!lastAsstMsg) {
+      await tg.answerCallbackQuery({ callback_query_id: query.id, text: '⚠️ پاسخی برای ترجمه یافت نشد.', show_alert: true }).catch(() => {});
+      return;
+    }
+    await tg.answerCallbackQuery({ callback_query_id: query.id, text: '🌐 در حال ترجمه به فارسی...' }).catch(() => {});
+    await runStreamingChatTurn({
+      tg,
+      db,
+      encSecret,
+      chat: message.chat,
+      from,
+      user,
+      promptWithImages: `لطفاً متن زیر را به فارسی روان، طبیعی و دقیق ترجمه کن:\n\n${lastAsstMsg.content}`,
+      historyPromptText: 'ترجمه فارسی پاسخ قبلی',
+      thinkPromptNotice: '\n<i>(ترجمه به فارسی 🌐)</i>',
+      isGroup,
+      targetReplyToId: isGroup ? messageId : undefined,
+    });
+    return;
+  }
+
+  if (data.startsWith('model:quick:')) {
+    const [, , provIdStr, idxStr] = data.split(':');
+    const prov = await db.getProviderById(parseInt(provIdStr, 10), user.id);
+    if (!prov) {
+      await tg.answerCallbackQuery({ callback_query_id: query.id, text: '⚠️ ارائه‌دهنده یافت نشد.', show_alert: true }).catch(() => {});
+      return;
+    }
+    let models = [];
+    if (Array.isArray(prov.models)) {
+      models = prov.models;
+    } else {
+      try { models = JSON.parse(prov.models || '[]'); } catch {}
+    }
+    const chosen = models[parseInt(idxStr, 10)];
+    if (!chosen) {
+      await tg.answerCallbackQuery({ callback_query_id: query.id, text: '⚠️ مدل موردنظر یافت نشد.', show_alert: true }).catch(() => {});
+      return;
+    }
+    await db.updateProviderDefaultModel(prov.id, user.id, chosen);
+    prov.defaultModel = chosen;
+    await tg.answerCallbackQuery({ callback_query_id: query.id, text: `✅ مدل فعال: ${chosen}` }).catch(() => {});
+    await edit(`✅ مدل فعال به <code>${escHtml(chosen)}</code> تغییر یافت.`, quickModelPickerKeyboard(prov, chosen));
     return;
   }
 
