@@ -318,8 +318,61 @@ export function parseManusMessages(messages = [], onlyAfterLastUser = true) {
 
   slice.forEach((msg, mIdx) => {
     if (!msg) return;
+    const mType = String(msg.type || '').toLowerCase();
     const role = String(msg.role || msg.sender || '').toLowerCase();
-    if (role === 'user') return;
+    if (role === 'user' || mType === 'user_message' || msg.user_message) return;
+
+    // Official Manus API v2 event envelopes:
+    if (mType === 'assistant_message' || (msg.assistant_message && typeof msg.assistant_message === 'object')) {
+      const am = msg.assistant_message || msg;
+      if (typeof am.content === 'string' && am.content.trim()) {
+        textParts.push(am.content);
+      } else if (Array.isArray(am.content)) {
+        am.content.forEach((b, bIdx) => processBlock(b, `${mIdx}_am_${bIdx}`));
+      } else if (typeof am.text === 'string' && am.text.trim()) {
+        textParts.push(am.text);
+      }
+      if (Array.isArray(am.attachments)) am.attachments.forEach(addAttachment);
+      if (Array.isArray(am.files)) am.files.forEach(addAttachment);
+      if (am.question_expectation?.options) addOptions(am.question_expectation.options);
+      if (Array.isArray(am.options || am.choices)) addOptions(am.options || am.choices);
+      return;
+    }
+
+    if (mType === 'plan_update' || (msg.plan_update && typeof msg.plan_update === 'object')) {
+      const pu = msg.plan_update || msg;
+      const steps = pu.steps || pu.phases || pu.items || pu.plan?.steps || [];
+      if (Array.isArray(steps)) steps.forEach((s, i) => upsertPlanStep(s, i));
+      return;
+    }
+
+    if (mType === 'new_plan_step' || (msg.new_plan_step && typeof msg.new_plan_step === 'object')) {
+      const ns = msg.new_plan_step || msg;
+      upsertPlanStep(ns, mIdx);
+      return;
+    }
+
+    if (mType === 'tool_used' || (msg.tool_used && typeof msg.tool_used === 'object')) {
+      const tu = msg.tool_used || msg;
+      upsertToolEvent(tu, mIdx);
+      if (Array.isArray(tu.attachments)) tu.attachments.forEach(addAttachment);
+      if (Array.isArray(tu.files)) tu.files.forEach(addAttachment);
+      return;
+    }
+
+    if (mType === 'explanation' || (msg.explanation && typeof msg.explanation === 'object')) {
+      const ex = msg.explanation;
+      const exText = typeof ex === 'string' ? ex : ex?.content || ex?.text || msg.content || msg.text || '';
+      if (typeof exText === 'string' && exText.trim()) thinkingParts.push(exText.trim());
+      return;
+    }
+
+    if (mType === 'error_message' || (msg.error_message && typeof msg.error_message === 'object')) {
+      const em = msg.error_message;
+      const errStr = typeof em === 'string' ? em : em?.message || em?.content || em?.text || '';
+      if (errStr) errorMessages.push(String(errStr));
+      return;
+    }
 
     if (typeof msg.thinking === 'string' && msg.thinking.trim()) {
       thinkingParts.push(msg.thinking.trim());
