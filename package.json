@@ -1,0 +1,22 @@
+{
+  "name": "9router-cf-bot",
+  "version": "1.0.0",
+  "description": "9Router Telegram AI Bot & Mini App on Cloudflare Workers + D1 (unlimited streaming)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "db:create": "wrangler d1 create ninerouter-db",
+    "db:migrate:local": "wrangler d1 migrations apply ninerouter-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply ninerouter-db --remote",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^3.100.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

@@ -1,0 +1,26 @@
+name = "ninerouter-cf-bot"
+main = "src/index.js"
+compatibility_date = "2025-02-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Static Mini App assets served from ./public
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# D1 SQLite Database
+# Run `npm run db:create` and paste your database_id below
+[[d1_databases]]
+binding = "DB"
+database_name = "ninerouter-db"
+database_id = "64f51501-050b-4ec6-95f8-eb9612492401"
+migrations_dir = "migrations"
+
+# Secrets (set via `npx wrangler secret put <NAME>`):
+#   BOT_TOKEN       - Telegram Bot token from @BotFather
+#   ENC_SECRET      - 32-byte random base64 secret for AES-256-GCM key vault
+#   WEBHOOK_SECRET  - Random secret string for Telegram webhook X-Telegram-Bot-Api-Secret-Token
+#
+# Optional public vars:
+# [vars]
+# APP_BASE_URL = "https://ninerouter-cf-bot.<your-subdomain>.workers.dev"
