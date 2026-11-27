@@ -86,6 +86,36 @@ export class TelegramApi {
     return this.call('setWebhook', params);
   }
 
+  async setMessageReaction(chatId, messageId, emoji) {
+    if (!chatId || !messageId) return null;
+    const reaction = emoji ? [{ type: 'emoji', emoji }] : [];
+    return this.call(
+      'setMessageReaction',
+      { chat_id: chatId, message_id: messageId, reaction },
+      0
+    ).catch(() => null);
+  }
+
+  sendChatAction(chatId, action = 'typing') {
+    return this.call('sendChatAction', { chat_id: chatId, action }, 0).catch(() => null);
+  }
+
+  deleteMessage(chatIdOrParams, messageId) {
+    const payload =
+      typeof chatIdOrParams === 'object' && chatIdOrParams !== null
+        ? chatIdOrParams
+        : { chat_id: chatIdOrParams, message_id: messageId };
+    return this.call('deleteMessage', payload, 0);
+  }
+
+  answerInlineQuery(inlineQueryId, results, extra = {}) {
+    return this.call('answerInlineQuery', {
+      inline_query_id: inlineQueryId,
+      results,
+      ...extra,
+    });
+  }
+
   async _fetchUrlAsBlob(url, fallbackName = 'file.bin', fallbackMime = 'application/octet-stream') {
     const res = await fetch(url);
     if (!res.ok) {

@@ -4,6 +4,7 @@
  */
 
 import { sendChat } from './chat.js';
+import { markdownToTelegramHtml } from './markdown_html.js';
 import {
   escHtml,
   sanitizeTelegramHtml,
@@ -105,20 +106,24 @@ export const EXPANDABLE_THRESHOLD = 900;
  */
 export function formatTelegramResponseHtml(rawText, { threshold = EXPANDABLE_THRESHOLD, thinking = '', forceExpandable = false } = {}) {
   const src = String(rawText ?? '');
-  const sanitized = sanitizeTelegramHtml(src);
-  const alreadyExpandable = /^<blockquote\s+expandable>/i.test(sanitized.trim());
+  const alreadyExpandable = /^<blockquote\s+expandable>/i.test(src.trim());
+  const formatted = alreadyExpandable ? sanitizeTelegramHtml(src) : markdownToTelegramHtml(src);
   const shouldWrap = forceExpandable || src.length > threshold;
 
   let body = shouldWrap && !alreadyExpandable
-    ? `<blockquote expandable>${sanitized}</blockquote>`
-    : sanitized;
+    ? `<blockquote expandable>${formatted}</blockquote>`
+    : formatted;
 
   const cleanThinking = String(thinking || '').trim();
   if (cleanThinking) {
-    const sanitizedThinking = sanitizeTelegramHtml(cleanThinking.slice(0, 1200));
-    const thinkingHtml = /^<blockquote\s+expandable>/i.test(sanitizedThinking.trim())
-      ? sanitizedThinking
-      : `<blockquote expandable>💭 <b>تفکر مدل:</b>\n${sanitizedThinking}</blockquote>`;
+    const thinkingRaw = cleanThinking.slice(0, 1200);
+    const thinkingAlreadyExpandable = /^<blockquote\s+expandable>/i.test(thinkingRaw.trim());
+    const formattedThinking = thinkingAlreadyExpandable
+      ? sanitizeTelegramHtml(thinkingRaw)
+      : markdownToTelegramHtml(thinkingRaw);
+    const thinkingHtml = thinkingAlreadyExpandable
+      ? formattedThinking
+      : `<blockquote expandable>💭 <b>تفکر مدل:</b>\n${formattedThinking}</blockquote>`;
     body = `${thinkingHtml}\n\n${body}`;
   }
 
@@ -139,6 +144,13 @@ export async function runStreamingChatTurn({
   targetReplyToId = undefined,
 }) {
   const reqId = `${user.id}_${Date.now()}`;
+  const setReaction = (emoji) => {
+    if (targetReplyToId && typeof tg?.setMessageReaction === 'function') {
+      tg.setMessageReaction(chat.id, targetReplyToId, emoji).catch(() => {});
+    }
+  };
+  setReaction('👀');
+
   const cancelKeyboard = {
     inline_keyboard: [[{ text: '❌ لغو درخواست', callback_data: `chat:cancel:${reqId}` }]],
   };
@@ -339,6 +351,7 @@ export async function runStreamingChatTurn({
     const desc = cleanText || '✅ پردازش با موفقیت انجام شد.';
     const thinkingText = result?.thinking || latestThinkingText || '';
     await deliverFormatted(desc, footer, groupHeader, actionsMarkup, thinkingText);
+    setReaction('✅');
 
     // Dual delivery for Manus images: BOTH visual preview (sendPhoto) AND full-res file (sendDocument)
     const sentImageUrls = new Set();
@@ -408,6 +421,7 @@ export async function runStreamingChatTurn({
   } catch (err) {
     finished = true;
     if (cancelled || (await db.isChatRequestCancelled(user.id, reqId))) return;
+    setReaction('❌');
 
     const rescued = latestStreamText.replace(/<thought>[\s\S]*?<\/thought>/gi, '').trim();
     if (rescued.length > 0) {

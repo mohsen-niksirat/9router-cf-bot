@@ -539,6 +539,101 @@ export class DbClient {
     await this.db.prepare('DELETE FROM chat_history WHERE user_id = ?').bind(userId).run();
   }
 
+  async popLastTurn(userId) {
+    const { results } = await this.db
+      .prepare('SELECT id, role, content FROM chat_history WHERE user_id = ? ORDER BY id DESC LIMIT 2')
+      .bind(userId)
+      .all();
+    const rows = results || [];
+    if (rows.length === 0) {
+      return { removedCount: 0, lastUserText: null };
+    }
+
+    const idsToDelete = [];
+    let lastUserText = null;
+
+    if (rows[0].role === 'assistant' && rows[1]?.role === 'user') {
+      idsToDelete.push(rows[0].id, rows[1].id);
+      lastUserText = rows[1].content || '';
+    } else if (rows[0].role === 'user') {
+      idsToDelete.push(rows[0].id);
+      lastUserText = rows[0].content || '';
+    } else {
+      idsToDelete.push(rows[0].id);
+    }
+
+    if (idsToDelete.length === 2) {
+      await this.db
+        .prepare('DELETE FROM chat_history WHERE user_id = ? AND id IN (?, ?)')
+        .bind(userId, idsToDelete[0], idsToDelete[1])
+        .run();
+    } else {
+      await this.db
+        .prepare('DELETE FROM chat_history WHERE user_id = ? AND id = ?')
+        .bind(userId, idsToDelete[0])
+        .run();
+    }
+
+    return { removedCount: idsToDelete.length, lastUserText };
+  }
+
+  async autoTitleSession(userId, prompt) {
+    const key = `session_title_${userId}`;
+    const existing = await this.db
+      .prepare('SELECT value FROM config WHERE key = ?')
+      .bind(key)
+      .first();
+    const current = String(existing?.value || '').trim();
+    const isDefault =
+      !current ||
+      current === 'گفتگوی جدید' ||
+      current.startsWith('گفتگوی هوش مصنوعی') ||
+      current.toLowerCase() === 'new chat';
+
+    if (!isDefault) {
+      return current;
+    }
+
+    const cleaned = String(prompt || '')
+      .replace(/\[Image:[^\]]*\]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) {
+      return current || null;
+    }
+
+    const title = cleaned.length > 45 ? `${cleaned.slice(0, 44).trimEnd()}…` : cleaned;
+    await this.db
+      .prepare('INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .bind(key, title)
+      .run();
+    return title;
+  }
+
+  async getCurrentSessionExport(userId) {
+    const messages = await this.getHistory(userId);
+    const key = `session_title_${userId}`;
+    const row = await this.db
+      .prepare('SELECT value FROM config WHERE key = ?')
+      .bind(key)
+      .first();
+    let title = String(row?.value || '').trim();
+    if (!title) {
+      const firstUser = messages.find((m) => m.role === 'user');
+      if (firstUser?.content) {
+        const cleaned = String(firstUser.content)
+          .replace(/\[Image:[^\]]*\]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        title = cleaned.length > 45 ? `${cleaned.slice(0, 44).trimEnd()}…` : cleaned;
+      }
+    }
+    if (!title) {
+      title = 'گفتگوی هوش مصنوعی';
+    }
+    return { title, messages };
+  }
+
   async archiveCurrentSession(userId) {
     const userRow = await this.db.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first();
     if (!userRow) return null;
@@ -549,9 +644,13 @@ export class DbClient {
     const list = rows || [];
     if (!list.length && !userRow.current_task_id) return null;
 
+    const titleRow = await this.db
+      .prepare('SELECT value FROM config WHERE key = ?')
+      .bind(`session_title_${userId}`)
+      .first();
     const firstUser = list.find((r) => r.role === 'user');
-    let title = '';
-    if (firstUser) {
+    let title = String(titleRow?.value || '').trim();
+    if (!title && firstUser) {
       title = (firstUser.content || '').replace(/\[Image:.*?\]/g, '').split('\n')[0].trim().slice(0, 45);
     }
     if (!title) {
@@ -651,12 +750,21 @@ export class DbClient {
         .bind(session.taskId || null, userId)
         .run();
     }
+    if (session.title) {
+      await this.db
+        .prepare('INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .bind(`session_title_${userId}`, session.title)
+        .run();
+    } else {
+      await this.db.prepare('DELETE FROM config WHERE key = ?').bind(`session_title_${userId}`).run();
+    }
     return session;
   }
 
   async startChatSession(userId, { comboId = null, keyId = null } = {}) {
     await this.archiveCurrentSession(userId);
     await this.clearHistory(userId);
+    await this.db.prepare('DELETE FROM config WHERE key = ?').bind(`session_title_${userId}`).run();
     if (comboId !== null) {
       await this.db
         .prepare('UPDATE users SET chat_session_active = 1, current_task_id = NULL, active_combo_id = ?, active_key_id = NULL WHERE id = ?')
@@ -678,6 +786,7 @@ export class DbClient {
   async endChatSession(userId) {
     await this.archiveCurrentSession(userId);
     await this.clearHistory(userId);
+    await this.db.prepare('DELETE FROM config WHERE key = ?').bind(`session_title_${userId}`).run();
     await this.db
       .prepare('UPDATE users SET chat_session_active = 0, current_task_id = NULL WHERE id = ?')
       .bind(userId)

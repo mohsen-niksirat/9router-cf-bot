@@ -320,21 +320,51 @@ export function wizardComboProviderPickerKeyboard(providers, selected) {
 }
 
 export function chatActionsKeyboard(isSessionActive = true, showContinue = false) {
+  const rows = [
+    [
+      { text: '🔄 بازتولید', callback_data: 'chat:regen' },
+      { text: '📝 خلاصه', callback_data: 'chat:summarize' },
+      { text: '🌐 ترجمه', callback_data: 'chat:translate' },
+    ],
+    [
+      { text: '▶️ ادامه', callback_data: 'chat:continue' },
+      { text: '🔀 مدل بعدی', callback_data: 'chat:alt' },
+    ],
+  ];
+  return { inline_keyboard: rows };
+}
+
+export function quickModelPickerKeyboard(provider, activeModel = null) {
   const rows = [];
-  if (showContinue) rows.push([{ text: '▶️ ادامه پاسخ', callback_data: 'chat:continue' }]);
-  rows.push([
-    { text: '🔄 تولید مجدد', callback_data: 'chat:regen' },
-    { text: '🔀 مدل بعدی', callback_data: 'chat:alt' },
-  ]);
-  rows.push(
-    isSessionActive
-      ? [{ text: '🛑 پایان مکالمه', callback_data: 'a:end_chat' }, { text: '🔄 چت جدید', callback_data: 'a:new_chat' }]
-      : [{ text: '💬 شروع چت جدید', callback_data: 'a:new_chat' }]
-  );
-  rows.push(
-    [{ text: '📜 آرشیو گفتگوها', callback_data: 'a:sessions' }, { text: '📋 پرامپت‌ها', callback_data: 'a:prompts' }],
-    [{ text: '🔙 منوی اصلی', callback_data: 'a:menu' }]
-  );
+  if (!provider) {
+    rows.push([{ text: '🔙 منوی اصلی', callback_data: 'a:menu' }]);
+    return { inline_keyboard: rows };
+  }
+  let models = [];
+  if (Array.isArray(provider.models)) {
+    models = provider.models;
+  } else {
+    try { models = JSON.parse(provider.models || '[]'); } catch {}
+  }
+  const current = activeModel || provider.defaultModel || '';
+  let currentRow = [];
+  models.forEach((m, idx) => {
+    const label = `${m === current ? '✅ ' : ''}${m}`;
+    if (label.length > 20 && currentRow.length > 0) {
+      rows.push(currentRow);
+      currentRow = [];
+    }
+    currentRow.push({
+      text: label,
+      callback_data: `model:quick:${provider.id}:${idx}`.slice(0, 64),
+    });
+    if (currentRow.length >= 2 || label.length > 20) {
+      rows.push(currentRow);
+      currentRow = [];
+    }
+  });
+  if (currentRow.length) rows.push(currentRow);
+  rows.push([{ text: '🔙 منوی اصلی', callback_data: 'a:menu' }]);
   return { inline_keyboard: rows };
 }
 

@@ -11,8 +11,89 @@ const SYSTEM_PROMPT =
   'هر زمان کاربر درخواست فایل کرد (مثل فایل HTML، پایتون، JS، JSON، CSV یا متن)، هرگز نگو نمی‌توانم فایل بفرستم؛ ' +
   'بلکه کل محتوای کامل فایل را در یک بلوک کد استاندارد (مثلاً ```html ... ```) بنویس تا ربات فایل را برای کاربر ارسال کند.';
 
+function getMessageCharLength(msg) {
+  if (!msg) return 0;
+  const { content } = msg;
+  if (typeof content === 'string') return content.length;
+  if (Array.isArray(content)) {
+    let total = 0;
+    for (const part of content) {
+      if (part && typeof part.text === 'string') {
+        total += part.text.length;
+      } else if (part) {
+        total += 200;
+      }
+    }
+    return total;
+  }
+  return 0;
+}
+
+/**
+ * Trim conversation history to fit within a character budget while preserving
+ * system prompts and keeping the most recent complete user/assistant turns.
+ */
+export function trimHistoryToBudget(history, maxChars = 24000) {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  const budget = Number(maxChars);
+  if (!Number.isFinite(budget) || budget <= 0) return [];
+
+  const systemMessages = [];
+  const convoMessages = [];
+  for (const msg of history) {
+    if (!msg) continue;
+    if (msg.role === 'system') {
+      systemMessages.push(msg);
+    } else {
+      convoMessages.push(msg);
+    }
+  }
+
+  let usedChars = 0;
+  for (const sys of systemMessages) {
+    usedChars += getMessageCharLength(sys);
+  }
+  const remainingBudget = Math.max(0, budget - usedChars);
+
+  // Group non-system messages into complete turns so we never split a user+assistant pair.
+  const turns = [];
+  for (let i = 0; i < convoMessages.length; i++) {
+    const curr = convoMessages[i];
+    const next = convoMessages[i + 1];
+    if (curr.role === 'user' && next && next.role === 'assistant') {
+      turns.push([curr, next]);
+      i++;
+    } else {
+      turns.push([curr]);
+    }
+  }
+
+  const keptTurns = [];
+  let convoChars = 0;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i];
+    let turnChars = 0;
+    for (const m of turn) {
+      turnChars += getMessageCharLength(m);
+    }
+    if (convoChars + turnChars > remainingBudget) {
+      break;
+    }
+    keptTurns.push(turn);
+    convoChars += turnChars;
+  }
+
+  keptTurns.reverse();
+  const result = [...systemMessages];
+  for (const turn of keptTurns) {
+    result.push(...turn);
+  }
+  return result;
+}
+
 export async function sendChat({ db, encSecret, user, userText, onStream = null, onManusUpdate = null, shouldAbort = null, maxTokens = 4096 }) {
-  const history = await db.getHistory(user.id);
+  const rawHistory = await db.getHistory(user.id);
+  const history = trimHistoryToBudget(rawHistory);
 
   const imgRegex = /\[Image: (data:[^\]]+)\]/g;
   const imgMatches = Array.from(userText.matchAll(imgRegex));
@@ -93,6 +174,10 @@ export async function sendChat({ db, encSecret, user, userText, onStream = null,
     result.model,
     result.usage?.totalTokens || 0
   );
+
+  if (typeof db.autoTitleSession === 'function') {
+    await db.autoTitleSession(user.id, cleanText || userText).catch(() => {});
+  }
 
   if (result.taskId && result.provider === 'manus') {
     await db.setSessionTaskId(user.id, result.taskId).catch(() => {});
