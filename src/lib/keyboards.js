@@ -153,7 +153,7 @@ export function mainReplyKeyboard(tgId, isSessionActive = false, streamMode = 1,
   if (miniAppUrl) {
     rows.push([{ text: '📱 باز کردن مینی‌اپ چت (Mini App)', web_app: { url: miniAppUrl } }]);
   }
-  return { keyboard: rows, resize_keyboard: true, is_persistent: false };
+  return { keyboard: rows, resize_keyboard: true, one_time_keyboard: true, is_persistent: false };
 }
 
 export function newChatPickerKeyboard(combos, keys, providers, activeComboId = null, activeKeyId = null) {
