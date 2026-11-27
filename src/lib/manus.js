@@ -589,9 +589,11 @@ export async function runManusTask({
   let summaryText = '';
   let lastParsed = parseManusMessages([], true);
   let lastStreamedText = '';
+  let pollTick = 0;
 
   while (Date.now() < deadline) {
     if (signal?.aborted || (shouldAbort && shouldAbort())) break;
+    pollTick += 1;
 
     const [detailRes, msgsRes] = await Promise.all([
       fetch(`${base}/v2/task.detail?task_id=${encodeURIComponent(taskId)}`, {
@@ -669,7 +671,10 @@ export async function runManusTask({
       }
     }
 
-    if (TERMINAL_STATUSES.has(manusStatus)) break;
+    if (TERMINAL_STATUSES.has(manusStatus)) {
+      const hasOutput = Boolean(currentText || lastParsed.attachments.length > 0 || lastParsed.errorMessage);
+      if (hasOutput || pollTick >= 6) break;
+    }
     await sleep(pollIntervalMs, signal);
   }
 
