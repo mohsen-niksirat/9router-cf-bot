@@ -83,7 +83,7 @@ async function readWithIdleTimeout(reader, idleMs) {
 /**
  * Parse an OpenAI-compatible SSE stream with per-chunk idle timeout (no total wall cap).
  */
-export async function parseOpenAISSE(res, onStream, { idleTimeoutMs = DEFAULT_IDLE_CHUNK_TIMEOUT_MS, shouldAbort = null } = {}) {
+export async function parseOpenAISSE(res, onStream, { idleTimeoutMs = DEFAULT_IDLE_CHUNK_TIMEOUT_MS, maxStreamMs = 0, shouldAbort = null } = {}) {
   let accumulated = '';
   let thoughtAccumulated = '';
   let rawAll = '';
@@ -91,6 +91,7 @@ export async function parseOpenAISSE(res, onStream, { idleTimeoutMs = DEFAULT_ID
   let doneSignal = false;
   let streamErr = null;
   let lastUsage = null;
+  const wallDeadline = maxStreamMs > 0 ? Date.now() + maxStreamMs : 0;
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
 
@@ -134,6 +135,7 @@ export async function parseOpenAISSE(res, onStream, { idleTimeoutMs = DEFAULT_ID
   };
 
   let idleTimedOut = false;
+  let softWallTimedOut = false;
   const reader = res.body.getReader();
   try {
     while (!doneSignal) {
@@ -141,7 +143,16 @@ export async function parseOpenAISSE(res, onStream, { idleTimeoutMs = DEFAULT_ID
         doneSignal = true;
         break;
       }
-      const { done, value } = await readWithIdleTimeout(reader, idleTimeoutMs);
+      let effectiveTimeout = idleTimeoutMs;
+      if (wallDeadline > 0) {
+        const remaining = wallDeadline - Date.now();
+        if (remaining <= 0) {
+          softWallTimedOut = true;
+          break;
+        }
+        effectiveTimeout = Math.min(idleTimeoutMs, remaining);
+      }
+      const { done, value } = await readWithIdleTimeout(reader, effectiveTimeout);
       if (done) break;
       const decoded = decoder.decode(value, { stream: true });
       if (!sawDataLine && rawAll.length < 16384) rawAll += decoded;
@@ -155,10 +166,14 @@ export async function parseOpenAISSE(res, onStream, { idleTimeoutMs = DEFAULT_ID
     }
     if (!doneSignal && buffer) processLine(buffer);
   } catch (err) {
-    if (err?.isTimeout) idleTimedOut = true;
-    else throw err;
+    if (err?.isTimeout) {
+      if (wallDeadline > 0 && Date.now() >= wallDeadline - 250) softWallTimedOut = true;
+      else idleTimedOut = true;
+    } else {
+      throw err;
+    }
   } finally {
-    if (doneSignal || idleTimedOut) reader.cancel().catch(() => {});
+    if (doneSignal || idleTimedOut || softWallTimedOut) reader.cancel().catch(() => {});
   }
 
   if (streamErr && !accumulated.trim()) throw streamErr;
@@ -179,13 +194,17 @@ export async function parseOpenAISSE(res, onStream, { idleTimeoutMs = DEFAULT_ID
   }
 
   const clean = cleanModelText(accumulated);
+  if (softWallTimedOut) {
+    const partialText = clean || (thoughtAccumulated ? '⏳ مدل هنوز در حال تفکر بود و زمان اجرای سرور به پایان رسید. برای ادامه دقیقاً از همینجا دکمه «▶️ ادامه» را بزنید.' : '');
+    return buildUsageResult(partialText, lastUsage, { partial: true, thinking: thoughtAccumulated });
+  }
   if (idleTimedOut) {
-    if (clean.length > 0) return buildUsageResult(clean, lastUsage, { partial: true });
+    if (clean.length > 0) return buildUsageResult(clean, lastUsage, { partial: true, thinking: thoughtAccumulated });
     const err = new Error(`stream idle timeout after ${idleTimeoutMs}ms`);
     err.isTimeout = true;
     throw err;
   }
-  return buildUsageResult(clean, lastUsage);
+  return buildUsageResult(clean, lastUsage, { thinking: thoughtAccumulated });
 }
 
 /**
@@ -220,6 +239,7 @@ async function callOpenAICompat(baseUrl, apiKey, model, messages, maxTokens, onS
   if (stream && !ct.includes('application/json') && res.body?.getReader) {
     return parseOpenAISSE(res, onStream, {
       idleTimeoutMs: opts.idleTimeoutMs || DEFAULT_IDLE_CHUNK_TIMEOUT_MS,
+      maxStreamMs: opts.maxStreamMs || 0,
       shouldAbort: opts.shouldAbort,
     });
   }
@@ -343,6 +363,7 @@ async function callAnthropic(baseUrl, apiKey, model, messages, maxTokens, onStre
 export async function routeChat({
   db,
   encSecret,
+  maxStreamMs = 0,
   userId,
   messages,
   providerSlugs,
@@ -431,6 +452,7 @@ export async function routeChat({
                 : provRow?.baseUrl || 'https://api.openai.com/v1';
             result = await callOpenAICompat(baseUrl, plainKey, model, messages, maxTokens, onStream, {
               connectTimeoutMs,
+              maxStreamMs,
               shouldAbort,
               label: provRow?.name || slug,
             });

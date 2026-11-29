@@ -144,6 +144,17 @@ export async function sendChat({ db, encSecret, user, userText, onStream = null,
   const allProviders = await db.getUserProviders(user.id);
   const providerRows = allProviders.filter((p) => providerSlugs.includes(p.slug));
 
+  const historyText = imgMatches.length > 0
+    ? (cleanText ? `${cleanText} [🖼️ ${imgMatches.length} تصویر]` : `[🖼️ ${imgMatches.length} تصویر پیوست شد]`)
+    : userText;
+
+  // Save user message BEFORE streaming so the bot always remembers what the user asked
+  // even if Cloudflare Workers terminates a long-running stream.
+  await db.appendHistory(user.id, 'user', historyText);
+  if (typeof db.autoTitleSession === 'function') {
+    await db.autoTitleSession(user.id, cleanText || userText).catch(() => {});
+  }
+
   const result = await routeChat({
     db,
     encSecret,
@@ -154,6 +165,7 @@ export async function sendChat({ db, encSecret, user, userText, onStream = null,
     modelOverrides,
     providerRows,
     maxTokens,
+    maxStreamMs: 24500,
     existingTaskId: user.currentTaskId || null,
     pinnedKeyId,
     onStream,
@@ -161,11 +173,6 @@ export async function sendChat({ db, encSecret, user, userText, onStream = null,
     shouldAbort,
   });
 
-  const historyText = imgMatches.length > 0
-    ? (cleanText ? `${cleanText} [🖼️ ${imgMatches.length} تصویر]` : `[🖼️ ${imgMatches.length} تصویر پیوست شد]`)
-    : userText;
-
-  await db.appendHistory(user.id, 'user', historyText);
   await db.appendHistory(
     user.id,
     'assistant',
@@ -174,10 +181,6 @@ export async function sendChat({ db, encSecret, user, userText, onStream = null,
     result.model,
     result.usage?.totalTokens || 0
   );
-
-  if (typeof db.autoTitleSession === 'function') {
-    await db.autoTitleSession(user.id, cleanText || userText).catch(() => {});
-  }
 
   if (result.taskId && result.provider === 'manus') {
     await db.setSessionTaskId(user.id, result.taskId).catch(() => {});
