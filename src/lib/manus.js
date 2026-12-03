@@ -453,8 +453,10 @@ export async function runManusTask({
   model,
   messages = [],
   existingTaskId = null,
+  checkOnly = false,
+  onTaskCreated = null,
   pollIntervalMs = 1500,
-  maxPollMs = 240000,
+  maxPollMs = 20000,
   onStream = null,
   onManusUpdate = null,
   signal = null,
@@ -463,125 +465,131 @@ export async function runManusTask({
   const base = normalizeBaseUrl(provider?.baseUrl);
   const profile = normalizeProfile(model);
 
-  const lastUser =
-    [...messages].reverse().find((x) => x?.role === 'user') || messages[messages.length - 1];
-  const contentParts = [];
-
-  if (Array.isArray(lastUser?.content)) {
-    let fileIdx = 0;
-    for (const part of lastUser.content) {
-      if (!part) continue;
-      if (part.type === 'text' && part.text) {
-        contentParts.push({ type: 'text', text: part.text });
-      } else if (part.type === 'image_url' && part.image_url?.url) {
-        fileIdx++;
-        const url = part.image_url.url;
-        const decoded = decodeBase64DataUrl(url);
-        if (decoded) {
-          const filename = part.filename || `user_input_photo_${fileIdx}.${decoded.ext}`;
-          try {
-            const fileId = await uploadManusFile({
-              baseUrl: base,
-              apiKey,
-              filename,
-              bytes: decoded.bytes,
-              contentType: decoded.contentType,
-              signal,
-            });
-            contentParts.push({ type: 'file', file_id: fileId, filename });
-          } catch {
-            contentParts.push({ type: 'file', file_data: url, filename });
-          }
-        } else {
-          contentParts.push({
-            type: 'file',
-            file_url: url,
-            filename: part.filename || `user_input_photo_${fileIdx}.jpg`,
-          });
-        }
-      } else if (part.type === 'file' && (part.bytes || part.file_data)) {
-        fileIdx++;
-        const filename = part.filename || `attachment_${fileIdx}.bin`;
-        const contentType = part.contentType || 'application/octet-stream';
-        if (part.bytes) {
-          try {
-            const fileId = await uploadManusFile({
-              baseUrl: base,
-              apiKey,
-              filename,
-              bytes: part.bytes,
-              contentType,
-              signal,
-            });
-            contentParts.push({ type: 'file', file_id: fileId, filename });
-          } catch {
-            if (part.file_data) {
-              contentParts.push({ type: 'file', file_data: part.file_data, filename });
-            }
-          }
-        } else {
-          contentParts.push({ type: 'file', file_data: part.file_data, filename });
-        }
-      }
-    }
-  } else {
-    contentParts.push({ type: 'text', text: String(lastUser?.content || '') });
-  }
-
-  if (contentParts.length === 0) {
-    contentParts.push({ type: 'text', text: 'Hello' });
-  }
-
   let taskId = existingTaskId || null;
   let taskUrl = taskId ? `https://manus.im/app/${taskId}` : '';
 
-  if (taskId) {
-    const sendRes = await fetch(`${base}/v2/task.sendMessage`, {
-      method: 'POST',
-      headers: {
-        'x-manus-api-key': apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        task_id: taskId,
-        message: { content: contentParts },
-      }),
-      signal,
-    }).catch(() => null);
+  if (!(checkOnly && taskId)) {
+    const lastUser =
+      [...messages].reverse().find((x) => x?.role === 'user') || messages[messages.length - 1];
+    const contentParts = [];
 
-    if (!sendRes || !sendRes.ok) {
-      taskId = null;
+    if (Array.isArray(lastUser?.content)) {
+      let fileIdx = 0;
+      for (const part of lastUser.content) {
+        if (!part) continue;
+        if (part.type === 'text' && part.text) {
+          contentParts.push({ type: 'text', text: part.text });
+        } else if (part.type === 'image_url' && part.image_url?.url) {
+          fileIdx++;
+          const url = part.image_url.url;
+          const decoded = decodeBase64DataUrl(url);
+          if (decoded) {
+            const filename = part.filename || `user_input_photo_${fileIdx}.${decoded.ext}`;
+            try {
+              const fileId = await uploadManusFile({
+                baseUrl: base,
+                apiKey,
+                filename,
+                bytes: decoded.bytes,
+                contentType: decoded.contentType,
+                signal,
+              });
+              contentParts.push({ type: 'file', file_id: fileId, filename });
+            } catch {
+              contentParts.push({ type: 'file', file_data: url, filename });
+            }
+          } else {
+            contentParts.push({
+              type: 'file',
+              file_url: url,
+              filename: part.filename || `user_input_photo_${fileIdx}.jpg`,
+            });
+          }
+        } else if (part.type === 'file' && (part.bytes || part.file_data)) {
+          fileIdx++;
+          const filename = part.filename || `attachment_${fileIdx}.bin`;
+          const contentType = part.contentType || 'application/octet-stream';
+          if (part.bytes) {
+            try {
+              const fileId = await uploadManusFile({
+                baseUrl: base,
+                apiKey,
+                filename,
+                bytes: part.bytes,
+                contentType,
+                signal,
+              });
+              contentParts.push({ type: 'file', file_id: fileId, filename });
+            } catch {
+              if (part.file_data) {
+                contentParts.push({ type: 'file', file_data: part.file_data, filename });
+              }
+            }
+          } else {
+            contentParts.push({ type: 'file', file_data: part.file_data, filename });
+          }
+        }
+      }
+    } else {
+      contentParts.push({ type: 'text', text: String(lastUser?.content || '') });
     }
-  }
 
-  if (!taskId) {
-    const createRes = await fetch(`${base}/v2/task.create`, {
-      method: 'POST',
-      headers: {
-        'x-manus-api-key': apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        agent_profile: profile,
-        share_visibility: 'private',
-        message: { content: contentParts },
-      }),
-      signal,
-    });
-
-    if (!createRes.ok) {
-      const errText = await createRes.text().catch(() => '');
-      const err = new Error(`Manus ${createRes.status}: ${errText.slice(0, 200)}`);
-      err.status = createRes.status;
-      throw err;
+    if (contentParts.length === 0) {
+      contentParts.push({ type: 'text', text: 'Hello' });
     }
 
-    const created = await createRes.json();
-    taskId = created.task_id || created.id || created.data?.task_id || created.data?.id;
-    taskUrl =
-      created.task_url ||
-      created.data?.task_url ||
-      (taskId ? `https://manus.im/app/${taskId}` : '');
+    if (taskId) {
+      const sendRes = await fetch(`${base}/v2/task.sendMessage`, {
+        method: 'POST',
+        headers: {
+          'x-manus-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          task_id: taskId,
+          message: { content: contentParts },
+        }),
+        signal,
+      }).catch(() => null);
+
+      if (!sendRes || !sendRes.ok) {
+        taskId = null;
+      }
+    }
+
+    if (!taskId) {
+      const createRes = await fetch(`${base}/v2/task.create`, {
+        method: 'POST',
+        headers: {
+          'x-manus-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          agent_profile: profile,
+          share_visibility: 'private',
+          message: { content: contentParts },
+        }),
+        signal,
+      });
+
+      if (!createRes.ok) {
+        const errText = await createRes.text().catch(() => '');
+        const err = new Error(`Manus ${createRes.status}: ${errText.slice(0, 200)}`);
+        err.status = createRes.status;
+        throw err;
+      }
+
+      const created = await createRes.json();
+      taskId = created.task_id || created.id || created.data?.task_id || created.data?.id;
+      taskUrl =
+        created.task_url ||
+        created.data?.task_url ||
+        (taskId ? `https://manus.im/app/${taskId}` : '');
+
+      if (taskId && typeof onTaskCreated === 'function') {
+        await Promise.resolve(onTaskCreated(taskId)).catch(() => {});
+      }
+    }
   }
 
   const deadline = Date.now() + maxPollMs;
@@ -678,6 +686,9 @@ export async function runManusTask({
     await sleep(pollIntervalMs, signal);
   }
 
+  const aborted = Boolean(signal?.aborted || (shouldAbort && shouldAbort()));
+  const manusStillRunning = !aborted && Date.now() >= deadline && !TERMINAL_STATUSES.has(manusStatus);
+
   return {
     text: lastParsed.text || summaryText || '',
     thinking: lastParsed.thinking,
@@ -690,5 +701,7 @@ export async function runManusTask({
     images: lastParsed.images,
     questionOptions: lastParsed.questionOptions,
     errorMessage: lastParsed.errorMessage,
+    manusStillRunning,
+    ...(manusStillRunning ? { partial: true } : {}),
   };
 }

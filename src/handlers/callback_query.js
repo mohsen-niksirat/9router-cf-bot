@@ -65,6 +65,37 @@ async function processCallback(query, { tg, db, encSecret, appBaseUrl }) {
 
   if (data === 'noop') return;
 
+  if (data === 'manus:check') {
+    const isGroup = message.chat.type === 'group' || message.chat.type === 'supergroup';
+    if (!user.currentTaskId) {
+      await tg.answerCallbackQuery({
+        callback_query_id: query.id,
+        text: 'تسک فعالی پیدا نشد.',
+        show_alert: true,
+      }).catch(() => {});
+      return;
+    }
+    await tg.answerCallbackQuery({
+      callback_query_id: query.id,
+      text: '🔄 در حال بررسی وضعیت Manus...',
+    }).catch(() => {});
+    await runStreamingChatTurn({
+      tg,
+      db,
+      encSecret,
+      chat: message.chat,
+      from,
+      user,
+      promptWithImages: '',
+      thinkPromptNotice: '\n<i>(بررسی وضعیت تسک Manus 🔄)</i>',
+      isGroup,
+      targetReplyToId: isGroup ? messageId : undefined,
+      checkOnly: true,
+      existingTaskId: user.currentTaskId,
+    });
+    return;
+  }
+
   if (data.startsWith('manus:opt:')) {
     const idx = parseInt(data.replace('manus:opt:', ''), 10);
     const isGroup = message.chat.type === 'group' || message.chat.type === 'supergroup';

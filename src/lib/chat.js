@@ -91,7 +91,20 @@ export function trimHistoryToBudget(history, maxChars = 24000) {
   return result;
 }
 
-export async function sendChat({ db, encSecret, user, userText, onStream = null, onManusUpdate = null, shouldAbort = null, maxTokens = 4096 }) {
+export async function sendChat({
+  db,
+  encSecret,
+  user,
+  userText = '',
+  onStream = null,
+  onManusUpdate = null,
+  onTaskCreated = null,
+  shouldAbort = null,
+  maxTokens = 4096,
+  checkOnly = false,
+  existingTaskId = null,
+  maxPollMs = undefined,
+}) {
   const rawHistory = await db.getHistory(user.id);
   const history = trimHistoryToBudget(rawHistory);
 
@@ -150,10 +163,21 @@ export async function sendChat({ db, encSecret, user, userText, onStream = null,
 
   // Save user message BEFORE streaming so the bot always remembers what the user asked
   // even if Cloudflare Workers terminates a long-running stream.
-  await db.appendHistory(user.id, 'user', historyText);
-  if (typeof db.autoTitleSession === 'function') {
-    await db.autoTitleSession(user.id, cleanText || userText).catch(() => {});
+  if (!checkOnly) {
+    await db.appendHistory(user.id, 'user', historyText);
+    if (typeof db.autoTitleSession === 'function') {
+      await db.autoTitleSession(user.id, cleanText || userText).catch(() => {});
+    }
   }
+
+  const handleTaskCreated = async (taskId) => {
+    if (taskId) {
+      await db.setSessionTaskId(user.id, taskId).catch(() => {});
+    }
+    if (typeof onTaskCreated === 'function') {
+      await Promise.resolve(onTaskCreated(taskId)).catch(() => {});
+    }
+  };
 
   const result = await routeChat({
     db,
@@ -165,22 +189,27 @@ export async function sendChat({ db, encSecret, user, userText, onStream = null,
     modelOverrides,
     providerRows,
     maxTokens,
-    maxStreamMs: 24500,
-    existingTaskId: user.currentTaskId || null,
+    maxStreamMs: 20000,
+    ...(maxPollMs != null ? { maxPollMs } : {}),
+    existingTaskId: existingTaskId || user.currentTaskId || null,
+    checkOnly,
+    onTaskCreated: handleTaskCreated,
     pinnedKeyId,
     onStream,
     onManusUpdate,
     shouldAbort,
   });
 
-  await db.appendHistory(
-    user.id,
-    'assistant',
-    result.text || '',
-    result.provider,
-    result.model,
-    result.usage?.totalTokens || 0
-  );
+  if (!result.manusStillRunning) {
+    await db.appendHistory(
+      user.id,
+      'assistant',
+      result.text || '',
+      result.provider,
+      result.model,
+      result.usage?.totalTokens || 0
+    );
+  }
 
   if (result.taskId && result.provider === 'manus') {
     await db.setSessionTaskId(user.id, result.taskId).catch(() => {});

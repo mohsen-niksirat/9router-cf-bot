@@ -137,11 +137,13 @@ export async function runStreamingChatTurn({
   chat,
   from,
   user,
-  promptWithImages,
+  promptWithImages = '',
   historyPromptText = null,
   thinkPromptNotice = '',
   isGroup = false,
   targetReplyToId = undefined,
+  checkOnly = false,
+  existingTaskId = null,
 }) {
   const reqId = `${user.id}_${Date.now()}`;
   const setReaction = (emoji) => {
@@ -311,6 +313,8 @@ export async function runStreamingChatTurn({
       onStream: isStreamEnabled ? onStream : null,
       onManusUpdate,
       shouldAbort: () => cancelled,
+      checkOnly,
+      existingTaskId,
     });
 
     if (cancelled || (await db.isChatRequestCancelled(user.id, reqId))) return;
@@ -319,6 +323,19 @@ export async function runStreamingChatTurn({
     const manusTaskId = result?.manusTaskId || result?.taskId;
     if (manusTaskId && result?.provider === 'manus') {
       await db.setSessionTaskId(user.id, manusTaskId).catch(() => {});
+    }
+
+    if (result?.manusStillRunning === true && manusTaskId) {
+      const stillRunningMarkup = {
+        inline_keyboard: [[{ text: '🔄 بررسی نتیجه Manus', callback_data: 'manus:check' }]],
+      };
+      await tg.editMessageText({
+        chat_id: chat.id,
+        message_id: thinkMsg.message_id,
+        text: '⏳ ایجنت Manus هنوز در حال تکمیل کار در پس‌زمینه است (ساخت عکس یا پردازش طولانی).\n\n۱۰–۲۰ ثانیه دیگر دکمه زیر را بزنید تا خروجی و فایل‌ها را دریافت کنید:',
+        reply_markup: stillRunningMarkup,
+      }).catch(() => {});
+      return;
     }
 
     const isPartial = Boolean(result?.partial);
