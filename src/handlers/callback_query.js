@@ -3,9 +3,17 @@
  */
 
 import { decryptKey, maskKey } from '../lib/crypto.js';
+import { getGlobalAdminStats } from '../lib/db.js';
 import { ROUTING_POLICIES } from '../lib/providers.js';
 import { runStreamingChatTurn } from '../lib/chat_runner.js';
 import { PERSONAS } from '../lib/tools.js';
+import {
+  adminPanelKeyboard as neoAdminPanelKeyboard,
+  checkSponsorMembership,
+  sponsorGateKeyboard,
+} from '../lib/admin.js';
+import { getUserLang, setUserLang, t } from '../lib/i18n.js';
+import { isAdmin } from './message.js';
 import {
   escHtml,
   mainMenuKeyboard,
@@ -33,9 +41,9 @@ import {
   quickModelPickerKeyboard,
 } from '../lib/keyboards.js';
 
-export async function handleCallbackQuery(query, { tg, db, encSecret, appBaseUrl }) {
+export async function handleCallbackQuery(query, { tg, db, encSecret, appBaseUrl, env = null }) {
   try {
-    await processCallback(query, { tg, db, encSecret, appBaseUrl });
+    await processCallback(query, { tg, db, encSecret, appBaseUrl, env });
   } finally {
     if (query?.id) {
       await tg.answerCallbackQuery({ callback_query_id: query.id }).catch(() => {});
@@ -43,7 +51,7 @@ export async function handleCallbackQuery(query, { tg, db, encSecret, appBaseUrl
   }
 }
 
-async function processCallback(query, { tg, db, encSecret, appBaseUrl }) {
+async function processCallback(query, { tg, db, encSecret, appBaseUrl, env = null }) {
   if (!query?.data || !query.message?.chat) return;
   const data = query.data;
   const from = query.from;
@@ -64,6 +72,117 @@ async function processCallback(query, { tg, db, encSecret, appBaseUrl }) {
   };
 
   if (data === 'noop') return;
+
+  if (data === 'sponsor:recheck') {
+    const check = await checkSponsorMembership(tg, db, from.id).catch(() => ({ ok: true, missing: [] }));
+    const lang = await getUserLang(db, from.id).catch(() => 'fa');
+    if (check.ok) {
+      await tg.answerCallbackQuery({ callback_query_id: query.id, text: '✅ عضویت تایید شد!' }).catch(() => {});
+      await edit('✅ <b>عضویت شما تایید شد!</b>\nاکنون می‌توانید از تمام امکانات ربات استفاده کنید.', backKeyboard('a:menu'));
+    } else {
+      await tg.answerCallbackQuery({ callback_query_id: query.id, text: '⚠️ هنوز در همه کانال‌ها عضو نشده‌اید.', show_alert: true }).catch(() => {});
+      await edit(t(lang, 'sponsor_gate'), sponsorGateKeyboard(check.missing));
+    }
+    return;
+  }
+
+  if (data === 'lang:fa' || data === 'lang:en') {
+    const nextLang = data === 'lang:en' ? 'en' : 'fa';
+    await setUserLang(db, from.id, nextLang);
+    await tg.answerCallbackQuery({ callback_query_id: query.id, text: nextLang === 'en' ? 'English 🇺🇸' : 'فارسی 🇮🇷' }).catch(() => {});
+    await edit(t(nextLang, 'lang_switched'), {
+      inline_keyboard: [
+        [
+          { text: `${nextLang === 'fa' ? '✅ ' : ''}فارسی 🇮🇷`, callback_data: 'lang:fa' },
+          { text: `${nextLang === 'en' ? '✅ ' : ''}English 🇺🇸`, callback_data: 'lang:en' },
+        ],
+        [{ text: '🔙 بازگشت', callback_data: 'a:menu' }],
+      ],
+    });
+    return;
+  }
+
+  if (
+    data === 'admin:stats' ||
+    data === 'admin:sponsors' ||
+    data === 'admin:banned' ||
+    data === 'admin:broadcast' ||
+    data === 'admin:broadcast_help' ||
+    data === 'admin:users' ||
+    data === 'admin:user_help'
+  ) {
+    const hasEnvAdmins = Boolean(env?.ADMIN_USER_ID || env?.ADMIN_IDS);
+    const callerIsAdmin = hasEnvAdmins
+      ? isAdmin(from.id, env)
+      : await db.isBotAdmin(from.id).catch(() => false);
+    if (!callerIsAdmin) {
+      await tg.answerCallbackQuery({ callback_query_id: query.id, text: '⛔ دسترسی غیرمجاز.', show_alert: true }).catch(() => {});
+      return;
+    }
+
+    if (data === 'admin:stats') {
+      const g = await getGlobalAdminStats(db);
+      const topProvLines = g.topProviders.length
+        ? g.topProviders.slice(0, 5).map((p) => `• <b>${escHtml(p.name)}</b>: <code>${p.tokens.toLocaleString()}</code>`).join('\n')
+        : '—';
+      await edit(
+        `📊 <b>آمار کلی ربات (ادمین)</b>\n\n` +
+          `👥 کاربران: <b>${g.totalUsers.toLocaleString()}</b> (امروز: <code>${g.activeUsersToday.toLocaleString()}</code> | ۷ روز: <code>${g.activeUsers7d.toLocaleString()}</code>)\n` +
+          `💬 جلسات: <b>${g.totalSessions.toLocaleString()}</b> | پیام‌ها: <b>${g.totalMessages.toLocaleString()}</b>\n` +
+          `🔑 کلیدها: <b>${g.totalKeys.toLocaleString()}</b> (فعال: <code>${g.activeKeys.toLocaleString()}</code>)\n` +
+          `🔥 توکن کل: <code>${g.globalTokens.all.toLocaleString()}</code> (امروز: <code>${g.globalTokens.today.toLocaleString()}</code>)\n\n` +
+          `<b>برترین ارائه‌دهنده‌ها:</b>\n${topProvLines}`,
+        neoAdminPanelKeyboard()
+      );
+      return;
+    }
+
+    if (data === 'admin:sponsors') {
+      const channels = await db.getSponsorChannels();
+      const lines = channels.length
+        ? channels.map((c, i) => `${i + 1}. <code>${escHtml(c.id)}</code> — ${escHtml(c.url || '')}`).join('\n')
+        : '— هیچ کانال اسپانسری ثبت نشده است.';
+      await edit(
+        `📣 <b>کانال‌های عضویت اجباری (${channels.length})</b>\n\n${lines}\n\n` +
+          `دستورات:\n• <code>/sponsor add @channel [url]</code>\n• <code>/sponsor remove @channel</code>`,
+        neoAdminPanelKeyboard()
+      );
+      return;
+    }
+
+    if (data === 'admin:banned') {
+      const banned = await db.getConfigJson('banned_users', []);
+      const list = Array.isArray(banned) ? banned : [];
+      const lines = list.length ? list.map((id, i) => `${i + 1}. <code>${escHtml(id)}</code>`).join('\n') : '— کاربری مسدود نیست.';
+      await edit(
+        `🚫 <b>کاربران مسدودشده (${list.length})</b>\n\n${lines}\n\n` +
+          `دستورات:\n• <code>/ban &lt;tgId&gt;</code>\n• <code>/unban &lt;tgId&gt;</code>`,
+        neoAdminPanelKeyboard()
+      );
+      return;
+    }
+
+    if (data === 'admin:broadcast' || data === 'admin:broadcast_help') {
+      await edit(
+        `📢 <b>راهنمای ارسال همگانی و پیام مستقیم</b>\n\n` +
+          `• ارسال به همه کاربران:\n<code>/broadcast متن پیام شما</code>\n\n` +
+          `• ارسال پیام مستقیم به یک کاربر:\n<code>/dm &lt;tgId&gt; متن پیام</code>`,
+        neoAdminPanelKeyboard()
+      );
+      return;
+    }
+
+    if (data === 'admin:users' || data === 'admin:user_help') {
+      await edit(
+        `👥 <b>راهنمای مدیریت کاربران</b>\n\n` +
+          `• مشاهده پروفایل و آمار کاربر:\n<code>/user &lt;tgId&gt;</code>\n` +
+          `• مسدود کردن کاربر:\n<code>/ban &lt;tgId&gt;</code>\n` +
+          `• رفع مسدودیت:\n<code>/unban &lt;tgId&gt;</code>`,
+        neoAdminPanelKeyboard()
+      );
+      return;
+    }
+  }
 
   if (data === 'manus:check') {
     const isGroup = message.chat.type === 'group' || message.chat.type === 'supergroup';

@@ -74,8 +74,16 @@ export class TelegramApi {
     return this.call('answerCallbackQuery', params);
   }
 
-  getChatMember(params) {
-    return this.call('getChatMember', params);
+  async getChatMember(chatIdOrParams, userId) {
+    const payload =
+      typeof chatIdOrParams === 'object' && chatIdOrParams !== null
+        ? chatIdOrParams
+        : { chat_id: chatIdOrParams, user_id: userId };
+    try {
+      return await this.call('getChatMember', payload);
+    } catch {
+      return null;
+    }
   }
 
   setChatMenuButton(params) {

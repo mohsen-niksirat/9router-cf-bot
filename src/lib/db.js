@@ -1009,6 +1009,91 @@ export class DbClient {
       total,
     };
   }
+
+  // ─── Config JSON, Bans, Sponsors & User Lookup ───────────────────────────
+
+  async getConfigJson(key, fallback = null) {
+    const row = await this.db
+      .prepare('SELECT value FROM config WHERE key = ?')
+      .bind(String(key))
+      .first();
+    if (!row || row.value == null) return fallback;
+    return parseJson(row.value, fallback);
+  }
+
+  async setConfigJson(key, value) {
+    await this.db
+      .prepare('INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .bind(String(key), JSON.stringify(value))
+      .run();
+    return value;
+  }
+
+  async isUserBanned(tgId) {
+    if (tgId == null) return false;
+    const list = await this.getConfigJson('banned_users', []);
+    return Array.isArray(list) && list.includes(String(tgId));
+  }
+
+  async setUserBanned(tgId, banned) {
+    const id = String(tgId).trim();
+    const current = await this.getConfigJson('banned_users', []);
+    const list = Array.isArray(current) ? current.map(String) : [];
+    const next = banned
+      ? (list.includes(id) ? list : [...list, id])
+      : list.filter((x) => x !== id);
+    await this.setConfigJson('banned_users', next);
+    return next;
+  }
+
+  async getSponsorChannels() {
+    const list = await this.getConfigJson('sponsor_channels', []);
+    return Array.isArray(list) ? list : [];
+  }
+
+  async setSponsorChannels(channels) {
+    const list = Array.isArray(channels)
+      ? channels
+          .filter((ch) => ch && ch.id != null)
+          .map((ch) => ({
+            id: String(ch.id).trim(),
+            title: String(ch.title || ch.id).trim(),
+            url: String(ch.url || '').trim(),
+          }))
+      : [];
+    await this.setConfigJson('sponsor_channels', list);
+    return list;
+  }
+
+  async getAllUserTgIds() {
+    const { results } = await this.db
+      .prepare('SELECT tg_id FROM users ORDER BY id ASC')
+      .all();
+    return (results || []).map((r) => String(r.tg_id)).filter(Boolean);
+  }
+
+  async getUserByTgId(tgId) {
+    if (!tgId) return null;
+    const row = await this.db
+      .prepare('SELECT * FROM users WHERE tg_id = ?')
+      .bind(Number(tgId))
+      .first();
+    if (!row) return null;
+    const user = mapUser(row);
+    const [keysRow, sessionsRow, tokensRow, banned] = await Promise.all([
+      this.db.prepare('SELECT COUNT(*) AS c FROM user_keys WHERE user_id = ?').bind(user.id).first().catch(() => null),
+      this.db.prepare('SELECT COUNT(*) AS c FROM chat_sessions WHERE user_id = ?').bind(user.id).first().catch(() => null),
+      this.db.prepare('SELECT COALESCE(SUM(total_tokens), 0) AS c FROM token_usage WHERE user_id = ?').bind(user.id).first().catch(() => null),
+      this.isUserBanned(user.tgId).catch(() => false),
+    ]);
+    return {
+      ...user,
+      keyCount: Number(keysRow?.c) || 0,
+      sessionCount: Number(sessionsRow?.c) || 0,
+      totalTokens: Number(tokensRow?.c) || 0,
+      banned: Boolean(banned),
+    };
+  }
 }
 
 export function resolveProviderName(slug, userProviders = []) {

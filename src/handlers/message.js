@@ -18,6 +18,12 @@ import {
 } from '../lib/tools.js';
 import { runTelegramTeam, runTelegramArena } from '../lib/telegram_team.js';
 import {
+  adminPanelKeyboard as neoAdminPanelKeyboard,
+  checkSponsorMembership,
+  sponsorGateKeyboard,
+} from '../lib/admin.js';
+import { getUserLang, t } from '../lib/i18n.js';
+import {
   escHtml,
   buildMiniAppUrl,
   mainMenuKeyboard,
@@ -85,6 +91,13 @@ async function isGroupAdmin(tg, chatId, userId) {
   }
 }
 
+async function checkIsAdmin(userId, db, env) {
+  const hasEnvAdmins = Boolean(env?.ADMIN_USER_ID || env?.ADMIN_IDS);
+  return hasEnvAdmins
+    ? isAdmin(userId, env)
+    : await db.isBotAdmin(userId).catch(() => false);
+}
+
 export async function handleMessage(message, { tg, db, encSecret, appBaseUrl, env = null }) {
   if (!message?.chat || !message.from || message.from.is_bot) return;
 
@@ -93,6 +106,19 @@ export async function handleMessage(message, { tg, db, encSecret, appBaseUrl, en
   const isGroup = chat.type === 'group' || chat.type === 'supergroup';
   const { user, isNew } = await db.getOrCreateUser(from);
   let text = (message.text || message.caption || '').trim();
+
+  const callerIsAdmin = await checkIsAdmin(from.id, db, env);
+  if (!callerIsAdmin && (await db.isUserBanned(from.id).catch(() => false))) {
+    const lang = await getUserLang(db, from.id).catch(() => 'fa');
+    await tg.sendMessage({
+      chat_id: chat.id,
+      text: t(lang, 'banned'),
+      parse_mode: 'HTML',
+      reply_to_message_id: isGroup ? message.message_id : undefined,
+      allow_sending_without_reply: true,
+    });
+    return;
+  }
 
   if (!isGroup && (isNew || text.startsWith('/start')) && appBaseUrl) {
     tg.setChatMenuButton({
@@ -531,17 +557,250 @@ export async function handleMessage(message, { tg, db, encSecret, appBaseUrl, en
       await tg.sendMessage({ chat_id: chat.id, text: `✅ شناسه <code>${from.id}</code> به عنوان مدیر ثبت شد.`, parse_mode: 'HTML' });
       return;
     }
-    if (!(await db.isBotAdmin(from.id))) {
+    if (!callerIsAdmin) {
       await tg.sendMessage({ chat_id: chat.id, text: '⛔ دسترسی غیرمجاز.' });
       return;
     }
-    const [stats, userPage] = await Promise.all([db.getBotAdminStats(), db.getUsersPage(0, 10)]);
-    const usersText = userPage.users.map((u, i) => `${i + 1}. <b>${escHtml(u.name || 'بدون نام')}</b> (<code>${u.tgId}</code>)`).join('\n') || '—';
+    const stats = await db.getBotAdminStats();
     await tg.sendMessage({
       chat_id: chat.id,
-      text: `👑 <b>پنل مدیریت</b>\n👥 کاربران: <b>${stats.totalUsers}</b> | فعال امروز: <b>${stats.todayActive}</b>\n🔑 کلیدها: <b>${stats.totalKeys}</b> | توکن کل: <b>${stats.totalTokens.toLocaleString()}</b>\n\n${usersText}`,
+      text:
+        `👑 <b>پنل مدیریت 9Router CF Bot</b>\n\n` +
+        `👥 کل کاربران: <b>${stats.totalUsers}</b> | فعال امروز: <b>${stats.todayActive}</b>\n` +
+        `🔑 کلیدها: <b>${stats.totalKeys}</b> | توکن کل: <b>${stats.totalTokens.toLocaleString()}</b>\n\n` +
+        `از دکمه‌های زیر یا دستورات <code>/ban</code>، <code>/unban</code>، <code>/user</code>، <code>/dm</code>، <code>/broadcast</code>، <code>/sponsor</code> استفاده کنید:`,
       parse_mode: 'HTML',
-      reply_markup: adminPanelKeyboard(0, userPage.totalPages),
+      reply_markup: neoAdminPanelKeyboard(),
+    });
+    return;
+  }
+
+  if (text === '/ban' || text.startsWith('/ban ')) {
+    if (!callerIsAdmin) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⛔ دسترسی غیرمجاز.' });
+      return;
+    }
+    const targetId = text.replace(/^\/ban\s*/i, '').trim().split(/\s+/)[0];
+    if (!targetId) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⚠️ فرمت صحیح: <code>/ban &lt;tgId&gt;</code>', parse_mode: 'HTML' });
+      return;
+    }
+    await db.setUserBanned(targetId, true);
+    await tg.sendMessage({ chat_id: chat.id, text: `🚫 کاربر <code>${escHtml(targetId)}</code> مسدود شد.`, parse_mode: 'HTML' });
+    return;
+  }
+
+  if (text === '/unban' || text.startsWith('/unban ')) {
+    if (!callerIsAdmin) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⛔ دسترسی غیرمجاز.' });
+      return;
+    }
+    const targetId = text.replace(/^\/unban\s*/i, '').trim().split(/\s+/)[0];
+    if (!targetId) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⚠️ فرمت صحیح: <code>/unban &lt;tgId&gt;</code>', parse_mode: 'HTML' });
+      return;
+    }
+    await db.setUserBanned(targetId, false);
+    await tg.sendMessage({ chat_id: chat.id, text: `✅ مسدودیت کاربر <code>${escHtml(targetId)}</code> برداشته شد.`, parse_mode: 'HTML' });
+    return;
+  }
+
+  if (text === '/user' || text.startsWith('/user ')) {
+    if (!callerIsAdmin) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⛔ دسترسی غیرمجاز.' });
+      return;
+    }
+    const targetId = text.replace(/^\/user\s*/i, '').trim().split(/\s+/)[0];
+    if (!targetId) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⚠️ فرمت صحیح: <code>/user &lt;tgId&gt;</code>', parse_mode: 'HTML' });
+      return;
+    }
+    const profile = await db.getUserByTgId(targetId);
+    if (!profile) {
+      await tg.sendMessage({ chat_id: chat.id, text: `❌ کاربری با شناسه <code>${escHtml(targetId)}</code> یافت نشد.`, parse_mode: 'HTML' });
+      return;
+    }
+    await tg.sendMessage({
+      chat_id: chat.id,
+      text:
+        `👤 <b>پروفایل کاربر</b>\n\n` +
+        `🆔 شناسه: <code>${escHtml(profile.tgId)}</code>\n` +
+        `📛 نام: <b>${escHtml(profile.name || 'بدون نام')}</b>\n` +
+        `🔗 یوزرنیم: ${profile.username ? `@${escHtml(profile.username)}` : '—'}\n` +
+        `🔑 کلیدها: <b>${profile.keyCount ?? 0}</b> | 💬 جلسات: <b>${profile.sessionCount ?? 0}</b>\n` +
+        `🔥 کل توکن: <code>${(profile.totalTokens ?? 0).toLocaleString()}</code>\n` +
+        `🚦 وضعیت: ${profile.banned ? '🚫 مسدود' : '✅ فعال'}`,
+      parse_mode: 'HTML',
+    });
+    return;
+  }
+
+  if (text === '/dm' || text.startsWith('/dm ')) {
+    if (!callerIsAdmin) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⛔ دسترسی غیرمجاز.' });
+      return;
+    }
+    const rest = text.replace(/^\/dm\s*/i, '').trim();
+    const match = rest.match(/^(\S+)\s+([\s\S]+)$/);
+    if (!match) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⚠️ فرمت صحیح: <code>/dm &lt;tgId&gt; &lt;پیام&gt;</code>', parse_mode: 'HTML' });
+      return;
+    }
+    const [, targetId, dmBody] = match;
+    try {
+      await tg.sendMessage({
+        chat_id: targetId,
+        text: `📩 <b>پیام از مدیریت:</b>\n\n${escHtml(dmBody)}`,
+        parse_mode: 'HTML',
+      });
+      await tg.sendMessage({ chat_id: chat.id, text: `✅ پیام به <code>${escHtml(targetId)}</code> ارسال شد.`, parse_mode: 'HTML' });
+    } catch (err) {
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: `❌ خطا در ارسال به <code>${escHtml(targetId)}</code>: <code>${escHtml(err?.message || 'unknown')}</code>`,
+        parse_mode: 'HTML',
+      });
+    }
+    return;
+  }
+
+  if (text === '/broadcast' || text.startsWith('/broadcast ')) {
+    if (!callerIsAdmin) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⛔ دسترسی غیرمجاز.' });
+      return;
+    }
+    const body = text.replace(/^\/broadcast\s*/i, '').trim();
+    if (!body) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⚠️ فرمت صحیح: <code>/broadcast &lt;پیام&gt;</code>', parse_mode: 'HTML' });
+      return;
+    }
+    const tgIds = await db.getAllUserTgIds();
+    let delivered = 0;
+    let failed = 0;
+    for (const tid of tgIds) {
+      try {
+        await tg.sendMessage({
+          chat_id: tid,
+          text: `📢 <b>اطلاعیه:</b>\n\n${escHtml(body)}`,
+          parse_mode: 'HTML',
+        });
+        delivered++;
+      } catch {
+        failed++;
+      }
+    }
+    await tg.sendMessage({
+      chat_id: chat.id,
+      text: `📢 <b>ارسال همگانی پایان یافت.</b>\n✅ موفق: <b>${delivered}</b>\n❌ ناموفق: <b>${failed}</b>`,
+      parse_mode: 'HTML',
+    });
+    return;
+  }
+
+  if (text === '/sponsor' || text.startsWith('/sponsor ')) {
+    if (!callerIsAdmin) {
+      await tg.sendMessage({ chat_id: chat.id, text: '⛔ دسترسی غیرمجاز.' });
+      return;
+    }
+    const args = text.replace(/^\/sponsor\s*/i, '').trim().split(/\s+/).filter(Boolean);
+    const sub = (args[0] || 'list').toLowerCase();
+    const channels = await db.getSponsorChannels();
+
+    if (sub === 'list') {
+      const listText = channels.length
+        ? channels.map((c, i) => `${i + 1}. <code>${escHtml(c.id)}</code> — ${escHtml(c.url || '')}`).join('\n')
+        : '— هیچ کانال اسپانسری ثبت نشده است.';
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: `📣 <b>کانال‌های عضویت اجباری (${channels.length})</b>\n\n${listText}`,
+        parse_mode: 'HTML',
+      });
+      return;
+    }
+
+    if (sub === 'add' && args[1]) {
+      const chId = args[1].trim();
+      const url = args[2]?.trim() || (chId.startsWith('@') ? `https://t.me/${chId.slice(1)}` : '');
+      const next = channels.filter((c) => c.id !== chId);
+      next.push({ id: chId, title: chId, url });
+      await db.setSponsorChannels(next);
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: `✅ کانال <code>${escHtml(chId)}</code> به لیست عضویت اجباری اضافه شد.`,
+        parse_mode: 'HTML',
+      });
+      return;
+    }
+
+    if ((sub === 'remove' || sub === 'del') && args[1]) {
+      const chId = args[1].trim();
+      const next = channels.filter((c) => c.id !== chId);
+      await db.setSponsorChannels(next);
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: `🗑️ کانال <code>${escHtml(chId)}</code> از لیست عضویت اجباری حذف شد.`,
+        parse_mode: 'HTML',
+      });
+      return;
+    }
+
+    await tg.sendMessage({
+      chat_id: chat.id,
+      text:
+        `📣 <b>مدیریت کانال‌های اسپانسر:</b>\n` +
+        `• <code>/sponsor list</code>\n` +
+        `• <code>/sponsor add @channel [url]</code>\n` +
+        `• <code>/sponsor remove @channel</code>`,
+      parse_mode: 'HTML',
+    });
+    return;
+  }
+
+  if (text === '/lang' || text.startsWith('/lang ')) {
+    const currentLang = await getUserLang(db, from.id).catch(() => 'fa');
+    await tg.sendMessage({
+      chat_id: chat.id,
+      text: `🌐 <b>انتخاب زبان / Choose Language</b>\n\nزبان فعلی: <b>${currentLang === 'en' ? 'English 🇺🇸' : 'فارسی 🇮🇷'}</b>`,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: `${currentLang === 'fa' ? '✅ ' : ''}فارسی 🇮🇷`, callback_data: 'lang:fa' },
+            { text: `${currentLang === 'en' ? '✅ ' : ''}English 🇺🇸`, callback_data: 'lang:en' },
+          ],
+        ],
+      },
+    });
+    return;
+  }
+
+  if (text === '/code' || text.startsWith('/code ')) {
+    const codePrompt = text.replace(/^\/code\s*/i, '').trim();
+    if (!codePrompt) {
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: '⚠️ لطفاً درخواست کدنویسی را بعد از دستور بنویس.\nمثال: <code>/code یک اسکریپت پایتون برای دانلود فایل بساز</code>',
+        parse_mode: 'HTML',
+        reply_to_message_id: isGroup ? targetReplyToId : undefined,
+        allow_sending_without_reply: true,
+      });
+      return;
+    }
+    const lang = await getUserLang(db, from.id).catch(() => 'fa');
+    const wrappedPrompt =
+      `You are an expert software engineer. Return clean, complete, production-ready code inside a single fenced code block with the appropriate language tag (e.g. \`\`\`python ... \`\`\`) so it can be attached as a file.\n\nRequest:\n${codePrompt}`;
+    await runStreamingChatTurn({
+      tg,
+      db,
+      encSecret,
+      chat,
+      from,
+      user,
+      promptWithImages: wrappedPrompt,
+      historyPromptText: `/code ${codePrompt}`,
+      thinkPromptNotice: `\n<i>(${escHtml(t(lang, 'code_header'))})</i>`,
+      isGroup,
+      targetReplyToId,
     });
     return;
   }
@@ -808,6 +1067,22 @@ export async function handleMessage(message, { tg, db, encSecret, appBaseUrl, en
   }
 
   // ─── AI Chat Gate ─────────────────────────────────────────────────────────
+  if (!callerIsAdmin) {
+    const sponsorCheck = await checkSponsorMembership(tg, db, from.id).catch(() => ({ ok: true, missing: [] }));
+    if (!sponsorCheck.ok) {
+      const lang = await getUserLang(db, from.id).catch(() => 'fa');
+      await tg.sendMessage({
+        chat_id: chat.id,
+        text: t(lang, 'sponsor_gate'),
+        parse_mode: 'HTML',
+        reply_markup: sponsorGateKeyboard(sponsorCheck.missing),
+        reply_to_message_id: isGroup ? targetReplyToId : undefined,
+        allow_sending_without_reply: true,
+      });
+      return;
+    }
+  }
+
   if (message.sticker) {
     await tg.sendMessage({ chat_id: chat.id, text: '⚠️ لطفاً پیام خود را به صورت متن، ویس، تصویر یا فایل کد ارسال کنید.' });
     return;
